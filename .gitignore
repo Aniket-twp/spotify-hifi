@@ -3,3 +3,12 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+
+# Signing keys and secrets: never commit these
+*.keystore
+*.jks
+*.key
+*.pem
+.env
+.env.*
+!.env.example
