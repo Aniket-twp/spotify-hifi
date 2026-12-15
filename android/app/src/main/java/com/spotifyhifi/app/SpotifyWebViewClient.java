@@ -35,7 +35,7 @@ public class SpotifyWebViewClient extends WebViewClient {
                     else if (path.endsWith(".svg")) mime = "image/svg+xml";
                     return new WebResourceResponse(mime, "UTF-8", is);
                 } catch (Exception e) {
-                    android.util.Log.w("SpotifyHiFiClient", "Asset load error for: " + path, e);
+                    android.util.Log.w("RefractClient", "Asset load error for: " + path, e);
                 }
             }
         }

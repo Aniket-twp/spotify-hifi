@@ -1,6 +1,8 @@
 package com.spotifyhifi.app;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -19,8 +21,9 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-        // Keep screen on during music playback
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Background playback is handled by PlaybackService (foreground
+        // service + wake lock), so the screen no longer needs to stay on.
+        requestNotificationPermission();
 
         // Edge-to-edge: the Liquid Glass wallpaper runs underneath the status and
         // gesture bars, and the page reads them through env(safe-area-inset-*).
@@ -55,10 +58,23 @@ public class MainActivity extends Activity {
 
         webView.setWebChromeClient(new SpotifyWebChromeClient());
         webView.setWebViewClient(new SpotifyWebViewClient(this));
-        webView.addJavascriptInterface(new AndroidBridge(this), "AndroidBridge");
+        AndroidBridge bridge = new AndroidBridge(this);
+        bridge.setWebView(webView);
+        webView.addJavascriptInterface(bridge, "AndroidBridge");
 
         setContentView(webView);
         webView.loadUrl("https://spotify-hifi.local/index.html");
+    }
+
+    private void requestNotificationPermission() {
+        // Android 13+: without this the playback notification (and its
+        // controls) is hidden, even though the foreground service runs.
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
+        }
     }
 
     private void goEdgeToEdge() {

@@ -12,7 +12,7 @@ An ultra-responsive, native-feel music player built for true audiophiles, wearin
 
 Get the signed standalone Android APK ready for Android 8.0 through Android 14+ / One UI 6+:
 
-👉 **[Download Spotify-HiFi.apk (Latest v1.0.0)](https://github.com/Aniket-twp/spotify-hifi/releases/latest/download/Spotify-HiFi.apk)**
+👉 **[Download Refract APK (Latest v1.0.8; file name still `Spotify-HiFi.apk`)](https://github.com/Aniket-twp/refract/releases/latest/download/Spotify-HiFi.apk)**
 
 ### Installation on Samsung Galaxy & Android Devices:
 1. Download `Spotify-HiFi.apk` directly to your phone.
@@ -29,6 +29,7 @@ Get the signed standalone Android APK ready for Android 8.0 through Android 14+ 
 - **🔣 "Refract" Brand Mark**: Custom vector logo rendered into PWA icons, Android adaptive icons, favicons and store art by `make_icons.py`.
 - **🎧 Studio-Grade 10-Band Equalizer**: 32Hz to 16kHz DSP filters with presets for Studio Flat, Bass Boost, Hip-Hop/Rap, Vocal Clarity, and Electronic.
 - **📊 Real-Time Audio Spectrum**: Live 64-band visualizer powered by Web Audio API.
+- **🎵 Background Playback (Android)**: Native foreground-service player with lock-screen/notification controls, media session and auto-advance — music keeps playing with the screen off.
 - **🔄 Smart Autoplay Engine**: Seamless continuous playback across the entire queue without manual input.
 - **🔥 Curated 62-Track "sick 🫢" Playlist**: Featuring Travis Scott, Kendrick Lamar, The Weeknd, Drake, Central Cee, Roddy Ricch, KR$NA, Post Malone, and more.
 - **🖼️ High-Res Album & Artist Artwork**: Official 600×600 studio covers and high-resolution artist portraits.
@@ -40,7 +41,7 @@ Get the signed standalone Android APK ready for Android 8.0 through Android 14+ 
 ## 🛠️ Project Structure
 
 ```text
-spotify-hifi/
+refract/
 ├── index.html              # Mobile & desktop responsive web app
 ├── styles.css              # Liquid Glass design system, materials & motion
 ├── app.js                  # Audio engine, DSP filters, autoplay & UI
@@ -52,7 +53,10 @@ spotify-hifi/
 ├── android/                # Native Android WebView wrapper project
 │   └── app/src/main/
 │       ├── AndroidManifest.xml
-│       └── java/com/spotifyhifi/app/MainActivity.java
+│       └── java/com/spotifyhifi/app/
+│           ├── MainActivity.java
+│           ├── AndroidBridge.java   # JS <-> native bridge + stream resolver
+│           └── PlaybackService.java # Background playback foreground service
 ├── server.py               # Local Python HTTP/1.1 audio streaming server
 └── build_apk.py            # Standalone Android SDK compiler & signer
 ```
@@ -73,7 +77,7 @@ Prerequisites: Android SDK (`build-tools 34.0.0`, `platforms/android-34`) and JD
 ```bash
 python build_apk.py
 ```
-Outputs a production-aligned, v1+v2+v3 signed `Spotify-HiFi.apk`.
+Outputs a production-aligned, v1+v2+v3 signed `Spotify-HiFi.apk` (v1.0.8; APK file name unchanged for now). See `BACKGROUND_PLAY_FIX.md` for the background-playback design and phone test steps.
 
 ---
 

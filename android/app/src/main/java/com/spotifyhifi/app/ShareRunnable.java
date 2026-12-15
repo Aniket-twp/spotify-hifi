@@ -26,7 +26,7 @@ public class ShareRunnable implements Runnable {
             Intent chooser = Intent.createChooser(sendIntent, title);
             activity.startActivity(chooser);
         } catch (Exception e) {
-            android.util.Log.e("SpotifyHiFiBridge", "Error sharing text", e);
+            android.util.Log.e("RefractBridge", "Error sharing text", e);
         }
     }
 }

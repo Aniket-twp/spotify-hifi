@@ -9,6 +9,9 @@ class SpotifyHiFiMobileApp {
     // YouTube Audio Engine state for Full-Length Playback (No 30-sec limit)
     this.ytPlayer = null;
     this.isYtReady = false;
+    this.currentEngine = 'youtube'; // 'native' | 'youtube' | 'html5'
+    this.nativePollTimer = null;
+    this.nativeErrorRetries = 0;
     this.ytTimer = null;
     this.pendingTrack = null;
 
@@ -75,6 +78,8 @@ class SpotifyHiFiMobileApp {
     this.loadPlaylistsFromStorage();
     this.setupNavigation();
     this.setupAudioListeners();
+    this.setupWebMediaSession();
+    this.setupVisibilityHandling();
     this.setupUIEvents();
     this.setupEqualizerUI();
     this.setupImportModalEvents();
@@ -649,6 +654,14 @@ class SpotifyHiFiMobileApp {
       this.audioElement.currentTime = 0;
     } catch (e) {}
 
+    // Android app: native foreground-service playback first. The YouTube
+    // iframe pauses when the app is backgrounded / screen off, so it can
+    // never do background play; the native MediaPlayer service can.
+    if (this.hasNativePlayback()) {
+      if (this.tryNativePlay(track)) return;
+      console.warn('Native playback unavailable, falling back to YouTube iframe');
+    }
+
     // Check if we have a direct YouTube ID
     if (track.youtubeId) {
       this.playYouTubeVideo(track.youtubeId);
@@ -657,6 +670,180 @@ class SpotifyHiFiMobileApp {
 
     // Otherwise resolve via native AndroidBridge in background
     this.resolveAndPlayYouTube(track);
+  }
+
+
+  // NATIVE BACKGROUND PLAYBACK (Android app only)
+  hasNativePlayback() {
+    return !!(window.AndroidBridge
+      && typeof window.AndroidBridge.playNativeTrack === 'function');
+  }
+
+  tryNativePlay(track) {
+    try {
+      let videoId = track.youtubeId || null;
+      if (!videoId && typeof window.AndroidBridge.resolveYouTubeId === 'function') {
+        const vid = window.AndroidBridge.resolveYouTubeId(`${track.artist} ${track.title} audio`);
+        if (vid && vid.length === 11) {
+          videoId = vid;
+          track.youtubeId = vid;
+        }
+      }
+      if (!videoId) return false;
+      const started = window.AndroidBridge.playNativeTrack(
+        videoId, track.title || '', track.artist || '', track.artwork || '');
+      if (!started) return false;
+      this.currentEngine = 'native';
+      this.nativeErrorRetries = 0;
+      // Stop the iframe engine so two streams never play at once.
+      if (this.isYtReady && this.ytPlayer && typeof this.ytPlayer.pauseVideo === 'function') {
+        try { this.ytPlayer.pauseVideo(); } catch (e) {}
+      }
+      this.stopYtProgressTimer();
+      this.updatePlayState(true);
+      this.updateWebMediaSession(track);
+      this.startNativePoll();
+      return true;
+    } catch (err) {
+      console.warn('Native playback error:', err);
+      return false;
+    }
+  }
+
+  startNativePoll() {
+    this.stopNativePoll();
+    // Polling (not push) drives progress UI: simple and robust across
+    // WebView visibility changes. Commands (next/prev/error) are pushed
+    // from Java via onNativeCommand below.
+    this.nativePollTimer = setInterval(() => this.syncNativeState(), 500);
+    this.syncNativeState();
+  }
+
+  stopNativePoll() {
+    if (this.nativePollTimer) {
+      clearInterval(this.nativePollTimer);
+      this.nativePollTimer = null;
+    }
+  }
+
+  syncNativeState() {
+    if (this.currentEngine !== 'native' || !this.hasNativePlayback()) return;
+    let state = null;
+    try {
+      state = JSON.parse(window.AndroidBridge.getNativeState());
+    } catch (e) { return; }
+    if (!state || !state.running) return;
+    if (state.playing !== this.isPlaying) this.updatePlayState(!!state.playing);
+    const cur = (state.positionMs || 0) / 1000;
+    const track = this.tracks[this.currentIndex];
+    let dur = (state.durationMs || 0) / 1000;
+    if ((!dur || dur <= 35) && track && track.duration > 35) dur = track.duration;
+    if (!dur) dur = 180;
+    const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
+    ['playbackBarFg', 'modalSliderFg', 'desktopSliderFg'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.width = `${pct}%`;
+    });
+    ['modalCurrentTime', 'desktopCurrentTime'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = this.formatTime(cur);
+    });
+    ['modalTotalTime', 'desktopTotalTime'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = this.formatTime(dur);
+    });
+    if ('mediaSession' in navigator && navigator.mediaSession.setPositionState) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: dur, playbackRate: 1, position: Math.min(cur, dur)
+        });
+      } catch (e) {}
+    }
+  }
+
+  // Pushed from PlaybackService via AndroidBridge.evaluateJavascript.
+  // This is what makes notification / lock-screen / headset controls and
+  // auto-advance work while the app is backgrounded.
+  onNativeCommand(command) {
+    if (command === 'next') {
+      if (this.isAutoplay) this.nextTrack();
+    } else if (command === 'prev') {
+      this.prevTrack();
+    } else if (command === 'error') {
+      // Stream URLs expire and some formats are ciphered: re-resolve once,
+      // then skip so playback never dead-ends in the background.
+      const track = this.tracks[this.currentIndex];
+      if (track && this.nativeErrorRetries < 1 && this.hasNativePlayback()) {
+        this.nativeErrorRetries++;
+        if (!this.tryNativePlay(track)) this.nextTrack();
+      } else if (this.isAutoplay) {
+        this.nextTrack();
+      }
+    } else if (command === 'state') {
+      this.syncNativeState();
+    }
+  }
+
+  // WEB MEDIA SESSION (desktop / PWA lock-screen & media-key controls)
+  setupWebMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    const handlers = {
+      play: () => { if (!this.isPlaying) this.togglePlayPause(); },
+      pause: () => { if (this.isPlaying) this.togglePlayPause(); },
+      previoustrack: () => this.prevTrack(),
+      nexttrack: () => this.nextTrack(),
+      seekbackward: (d) => this.seekBySeconds(-(d.seekOffset || 10)),
+      seekforward: (d) => this.seekBySeconds(d.seekOffset || 10),
+      seekto: (d) => {
+        const track = this.tracks[this.currentIndex];
+        const dur = (track && track.duration) || 180;
+        if (typeof d.seekTime === 'number') this.seek((d.seekTime / dur) * 100);
+      }
+    };
+    Object.keys(handlers).forEach(action => {
+      try { navigator.mediaSession.setActionHandler(action, handlers[action]); } catch (e) {}
+    });
+  }
+
+  updateWebMediaSession(track) {
+    if (!('mediaSession' in navigator) || !track) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.title || 'Refract',
+        artist: track.artist || '',
+        album: 'Refract',
+        artwork: track.artwork
+          ? [{ src: track.artwork, sizes: '512x512', type: 'image/jpeg' }]
+          : []
+      });
+      navigator.mediaSession.playbackState = this.isPlaying ? 'playing' : 'paused';
+    } catch (e) {}
+  }
+
+  seekBySeconds(delta) {
+    const track = this.tracks[this.currentIndex];
+    const dur = (track && track.duration) || 180;
+    let cur = 0;
+    if (this.currentEngine === 'native' && this.hasNativePlayback()) {
+      try { cur = (JSON.parse(window.AndroidBridge.getNativeState()).positionMs || 0) / 1000; } catch (e) {}
+    } else if (this.isYtReady && this.ytPlayer && typeof this.ytPlayer.getCurrentTime === 'function') {
+      try { cur = this.ytPlayer.getCurrentTime() || 0; } catch (e) {}
+    } else {
+      cur = this.audioElement.currentTime || 0;
+    }
+    this.seek((Math.max(0, Math.min(dur, cur + delta)) / dur) * 100);
+  }
+
+  setupVisibilityHandling() {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      // WebAudio graph can suspend while hidden; resume on return.
+      if (this.audioCtx && this.audioCtx.state === 'suspended' && this.isPlaying) {
+        this.audioCtx.resume().catch(() => {});
+      }
+      // Re-sync UI with native service after backgrounding.
+      if (this.currentEngine === 'native') this.syncNativeState();
+    });
   }
 
   playYouTubeVideo(videoId) {
@@ -758,6 +945,20 @@ class SpotifyHiFiMobileApp {
       return;
     }
 
+    if (this.currentEngine === 'native' && this.hasNativePlayback()) {
+      if (this.isPlaying) {
+        window.AndroidBridge.pauseNative();
+        this.updatePlayState(false);
+      } else {
+        window.AndroidBridge.resumeNative();
+        this.updatePlayState(true);
+        this.startNativePoll();
+      }
+      const track = this.tracks[this.currentIndex];
+      if (track) this.updateWebMediaSession(track);
+      return;
+    }
+
     if (this.isPlaying) {
       if (this.isYtReady && this.ytPlayer && typeof this.ytPlayer.pauseVideo === 'function') {
         this.ytPlayer.pauseVideo();
@@ -804,7 +1005,9 @@ class SpotifyHiFiMobileApp {
 
     const targetSeconds = (percentage / 100) * dur;
 
-    if (this.isYtReady && this.ytPlayer && typeof this.ytPlayer.seekTo === 'function') {
+    if (this.currentEngine === 'native' && this.hasNativePlayback()) {
+      window.AndroidBridge.seekNative(Math.round(targetSeconds * 1000));
+    } else if (this.isYtReady && this.ytPlayer && typeof this.ytPlayer.seekTo === 'function') {
       this.ytPlayer.seekTo(targetSeconds, true);
     } else {
       this.audioElement.currentTime = targetSeconds;
@@ -817,6 +1020,10 @@ class SpotifyHiFiMobileApp {
       this.ytPlayer.setVolume(this.currentVolume);
     }
     this.audioElement.volume = this.currentVolume / 100;
+    if (this.currentEngine === 'native' && this.hasNativePlayback()
+        && typeof window.AndroidBridge.setNativeVolume === 'function') {
+      window.AndroidBridge.setNativeVolume(this.isMuted ? 0 : this.currentVolume / 100);
+    }
 
     const slider = document.getElementById('desktopVolumeSlider');
     if (slider) slider.value = this.currentVolume;
@@ -835,6 +1042,10 @@ class SpotifyHiFiMobileApp {
       }
       this.audioElement.muted = false;
       this.setVolume(this.currentVolume || 80);
+    }
+    if (this.currentEngine === 'native' && this.hasNativePlayback()
+        && typeof window.AndroidBridge.setNativeVolume === 'function') {
+      window.AndroidBridge.setNativeVolume(this.isMuted ? 0 : this.currentVolume / 100);
     }
   }
 
@@ -858,6 +1069,9 @@ class SpotifyHiFiMobileApp {
 
   updatePlayState(playing) {
     this.isPlaying = playing;
+    if ('mediaSession' in navigator) {
+      try { navigator.mediaSession.playbackState = playing ? 'playing' : 'paused'; } catch (e) {}
+    }
     ['ctrlPlayIcon', 'heroPlayIcon', 'modalPlayIcon', 'desktopPlayIcon'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.style.display = playing ? 'none' : 'block';
@@ -870,6 +1084,7 @@ class SpotifyHiFiMobileApp {
 
   // DYNAMIC THEMING & ARTWORK SYNC
   updateUIForTrack(track) {
+    this.updateWebMediaSession(track);
     // 1. Mobile mini-player
     const curTitle = document.getElementById('currentTitle');
     const curArtist = document.getElementById('currentArtist');
